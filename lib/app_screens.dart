@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import 'app_state.dart';
+import 'data/password_security.dart';
 import 'models.dart';
 
 const _ink = Color(0xFF16352E);
@@ -44,12 +45,12 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Future<void> _submit() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (_busy || !_formKey.currentState!.validate()) return;
+    final state = context.read<AppState>();
     setState(() {
       _busy = true;
       _formError = null;
     });
-    final state = context.read<AppState>();
     if (_isRegister) {
       String? error;
       try {
@@ -60,7 +61,7 @@ class _AuthScreenState extends State<AuthScreen> {
           password: _password.text,
         );
       } catch (exception) {
-        error = exception.toString();
+        error = _authErrorMessage(exception);
       }
       if (!mounted) return;
       setState(() {
@@ -76,9 +77,7 @@ class _AuthScreenState extends State<AuthScreen> {
       if (error == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text(
-              'Account created. Check your email if confirmation is required.',
-            ),
+            content: Text('Account created. Your workspace is saved locally.'),
           ),
         );
       }
@@ -93,7 +92,7 @@ class _AuthScreenState extends State<AuthScreen> {
         rememberMe: _rememberMe,
       );
     } catch (exception) {
-      error = exception.toString();
+      error = _authErrorMessage(exception);
     }
     if (!mounted) return;
     setState(() {
@@ -103,68 +102,23 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Future<void> _showForgotPassword() async {
-    final emailController = TextEditingController(text: _email.text);
-    final formKey = GlobalKey<FormState>();
-    final result = await showDialog<bool>(
+    await showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Reset your password'),
-        content: Form(
-          key: formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'We’ll send a secure password reset link to your email address.',
-                style: TextStyle(color: _muted),
-              ),
-              const SizedBox(height: 18),
-              TextFormField(
-                controller: emailController,
-                decoration: const InputDecoration(labelText: 'Account email'),
-                keyboardType: TextInputType.emailAddress,
-                validator: _emailValidator,
-              ),
-            ],
-          ),
+        title: const Text('Password recovery'),
+        content: const Text(
+          'Accounts are stored only on this device, so BB Car Rental cannot send '
+          'a reset email. If you are signed in, change your password in '
+          'Settings. A forgotten local password cannot be recovered.',
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              if (!formKey.currentState!.validate()) return;
-              String? error;
-              try {
-                error = await context.read<AppState>().resetPassword(
-                  email: emailController.text,
-                );
-              } catch (exception) {
-                error = exception.toString();
-              }
-              if (!dialogContext.mounted || !mounted) return;
-              if (error != null) {
-                ScaffoldMessenger.of(dialogContext)
-                    .showSnackBar(SnackBar(content: Text(error)));
-              } else {
-                Navigator.pop(dialogContext, true);
-              }
-            },
-            child: const Text('Send reset link'),
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
           ),
         ],
       ),
     );
-    emailController.dispose();
-    if (result == true && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('If the account exists, a reset link has been sent.'),
-        ),
-      );
-    }
   }
 
   @override
@@ -184,7 +138,10 @@ class _AuthScreenState extends State<AuthScreen> {
                       children: [
                         Expanded(child: _authHero(context)),
                         const SizedBox(width: 34),
-                        SizedBox(width: 430, child: form),
+                        SizedBox(
+                          width: 430,
+                          child: SingleChildScrollView(child: form),
+                        ),
                       ],
                     )
                   : SingleChildScrollView(
@@ -315,7 +272,7 @@ class _AuthScreenState extends State<AuthScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'NORTHSTAR',
+            'BB',
             style: TextStyle(
               color: light ? Colors.white : _ink,
               fontSize: 14,
@@ -324,7 +281,7 @@ class _AuthScreenState extends State<AuthScreen> {
             ),
           ),
           Text(
-            'RENTALS',
+            'CAR RENTAL',
             style: TextStyle(
               color: light ? Colors.white70 : _muted,
               fontSize: 10,
@@ -412,9 +369,10 @@ class _AuthScreenState extends State<AuthScreen> {
               ),
             ),
           ),
-          validator: (value) => value == null || value.length < 6
-              ? 'Use at least 6 characters.'
-              : null,
+          validator: (value) {
+            if (value == null || value.isEmpty) return 'Enter your password.';
+            return _isRegister ? LocalPasswordSecurity.validate(value) : null;
+          },
         ),
         if (_isRegister) ...[
           const SizedBox(height: 14),
@@ -442,7 +400,7 @@ class _AuthScreenState extends State<AuthScreen> {
               const Spacer(),
               TextButton(
                 onPressed: _showForgotPassword,
-                child: const Text('Forgot password?'),
+                child: const Text('Need help signing in?'),
               ),
             ],
           ),
@@ -470,14 +428,18 @@ class _AuthScreenState extends State<AuthScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Text(
-              _isRegister ? 'Already have an account? ' : 'New to Northstar? ',
+              _isRegister
+                  ? 'Already have an account? '
+                  : 'New to BB Car Rental? ',
               style: const TextStyle(color: _muted),
             ),
             TextButton(
-              onPressed: () => setState(() {
-                _isRegister = !_isRegister;
-                _formError = null;
-              }),
+              onPressed: _busy
+                  ? null
+                  : () => setState(() {
+                      _isRegister = !_isRegister;
+                      _formError = null;
+                    }),
               child: Text(_isRegister ? 'Sign in' : 'Create account'),
             ),
           ],
@@ -493,129 +455,14 @@ class _AuthScreenState extends State<AuthScreen> {
   );
 }
 
+String _authErrorMessage(Object exception) =>
+    exception is StateError ? exception.message : exception.toString();
+
 String? _emailValidator(String? value) {
   if (value == null || !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value)) {
     return 'Enter a valid email address.';
   }
   return null;
-}
-
-class PasswordRecoveryScreen extends StatefulWidget {
-  const PasswordRecoveryScreen({super.key});
-
-  @override
-  State<PasswordRecoveryScreen> createState() => _PasswordRecoveryScreenState();
-}
-
-class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
-  final _formKey = GlobalKey<FormState>();
-  final _password = TextEditingController();
-  final _confirm = TextEditingController();
-  bool _saving = false;
-  String? _error;
-
-  @override
-  void dispose() {
-    _password.dispose();
-    _confirm.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    if (!_formKey.currentState!.validate()) return;
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
-    try {
-      await context.read<AppState>().updatePassword(_password.text);
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Password updated.')));
-      }
-    } catch (exception) {
-      if (mounted) {
-        setState(() {
-          _saving = false;
-          _error = exception.toString();
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    body: SafeArea(
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 430),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Form(
-              key: _formKey,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'Choose a new password',
-                    style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 10),
-                  const Text(
-                    'Your password will be securely updated in Supabase.',
-                    style: TextStyle(color: _muted),
-                  ),
-                  const SizedBox(height: 24),
-                  TextFormField(
-                    controller: _password,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'New password',
-                    ),
-                    validator: (value) => value == null || value.length < 6
-                        ? 'Use at least 6 characters.'
-                        : null,
-                  ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    controller: _confirm,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Confirm new password',
-                    ),
-                    validator: (value) => value != _password.text
-                        ? 'Passwords do not match.'
-                        : null,
-                  ),
-                  if (_error != null) ...[
-                    const SizedBox(height: 14),
-                    Text(
-                      _error!,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 20),
-                  FilledButton(
-                    onPressed: _saving ? null : _submit,
-                    child: _saving
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Text('Update password'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
 }
 
 class RentalWorkspace extends StatefulWidget {
@@ -833,14 +680,14 @@ class _SideNavigation extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'NORTHSTAR',
+                    'BB',
                     style: TextStyle(
                       fontWeight: FontWeight.w900,
                       letterSpacing: 1.2,
                     ),
                   ),
                   Text(
-                    'RENTALS',
+                    'CAR RENTAL',
                     style: TextStyle(
                       color: _muted,
                       fontSize: 10,
@@ -855,33 +702,39 @@ class _SideNavigation extends StatelessWidget {
         for (var index = 0; index < pages.length; index++)
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
-            child: ListTile(
-              selected: selected == index,
-              selectedTileColor: const Color(0xFFE6F4EE),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-              leading: Icon(icons[index], size: 21),
-              title: Text(
-                pages[index],
-                style: TextStyle(
-                  color: selected == index ? const Color(0xFF176B58) : null,
-                  fontWeight: selected == index
-                      ? FontWeight.w700
-                      : FontWeight.w500,
+            child: Material(
+              type: MaterialType.transparency,
+              child: ListTile(
+                selected: selected == index,
+                selectedTileColor: const Color(0xFFE6F4EE),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
                 ),
+                leading: Icon(icons[index], size: 21),
+                title: Text(
+                  pages[index],
+                  style: TextStyle(
+                    color: selected == index ? const Color(0xFF176B58) : null,
+                    fontWeight: selected == index
+                        ? FontWeight.w700
+                        : FontWeight.w500,
+                  ),
+                ),
+                onTap: () => onSelect(index),
               ),
-              onTap: () => onSelect(index),
             ),
           ),
         const Spacer(),
-        ListTile(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+        Material(
+          type: MaterialType.transparency,
+          child: ListTile(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+            leading: const Icon(Icons.settings_outlined, size: 21),
+            title: const Text('Settings'),
+            onTap: onSettings,
           ),
-          leading: const Icon(Icons.settings_outlined, size: 21),
-          title: const Text('Settings'),
-          onTap: onSettings,
         ),
       ],
     ),
@@ -3516,7 +3369,7 @@ Future<void> showCustomerForm(BuildContext context) async {
   email.dispose();
   phone.dispose();
   if (result == true && context.mounted) {
-    _showMessage(context, 'Customer saved to the cloud.');
+    _showMessage(context, 'Customer saved on this device.');
   }
 }
 
@@ -3835,12 +3688,21 @@ class SettingsDialog extends StatelessWidget {
               subtitle: const Text('Saved on this device'),
               secondary: const Icon(Icons.dark_mode_outlined),
             ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.lock_outline),
+              title: const Text('Change password'),
+              subtitle: const Text('Verify your current password first'),
+              onTap: () async {
+                await showChangePasswordDialog(context);
+              },
+            ),
             const ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(Icons.storage_outlined),
-              title: Text('Supabase cloud storage'),
+              title: Text('Local-only storage'),
               subtitle: Text(
-                'Fleet, customer, and booking records are stored in your cloud project.',
+                'Accounts, fleet, bookings, and customer records stay on this device and do not sync.',
               ),
             ),
           ],
@@ -3861,6 +3723,129 @@ class SettingsDialog extends StatelessWidget {
       ],
     );
   }
+}
+
+Future<void> showChangePasswordDialog(BuildContext context) => showDialog<void>(
+  context: context,
+  builder: (context) => const _ChangePasswordDialog(),
+);
+
+class _ChangePasswordDialog extends StatefulWidget {
+  const _ChangePasswordDialog();
+
+  @override
+  State<_ChangePasswordDialog> createState() => _ChangePasswordDialogState();
+}
+
+class _ChangePasswordDialogState extends State<_ChangePasswordDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _currentPassword = TextEditingController();
+  final _newPassword = TextEditingController();
+  final _confirmPassword = TextEditingController();
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _currentPassword.dispose();
+    _newPassword.dispose();
+    _confirmPassword.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (!_formKey.currentState!.validate()) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await context.read<AppState>().changePassword(
+        currentPassword: _currentPassword.text,
+        newPassword: _newPassword.text,
+      );
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      Navigator.pop(context);
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Password updated.')),
+      );
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = error.toString();
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Change password'),
+    content: SizedBox(
+      width: 420,
+      child: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              controller: _currentPassword,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'Current password'),
+              validator: (value) => value == null || value.isEmpty
+                  ? 'Enter your password.'
+                  : null,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _newPassword,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'New password'),
+              validator: (value) => LocalPasswordSecurity.validate(value ?? ''),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _confirmPassword,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'Confirm new password',
+              ),
+              validator: (value) =>
+                  value != _newPassword.text ? 'Passwords do not match.' : null,
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  _error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: _saving ? null : () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: _saving ? null : _save,
+        child: _saving
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Text('Update password'),
+      ),
+    ],
+  );
 }
 
 class _PageHeading extends StatelessWidget {
@@ -4047,17 +4032,6 @@ class _CarImage extends StatelessWidget {
         width: width,
         fit: fit,
         errorBuilder: (_, _, _) => placeholder(),
-      );
-    }
-    if (image!.startsWith('https://') || image!.startsWith('http://')) {
-      return Image.network(
-        image!,
-        height: height,
-        width: width,
-        fit: fit,
-        errorBuilder: (_, _, _) => placeholder(),
-        frameBuilder: (context, child, frame, _) =>
-            frame == null ? placeholder() : child,
       );
     }
     try {

@@ -1,5 +1,5 @@
 name: car_renatl_app
-description: "A local-first car rental management app built with Flutter."
+description: "BB Car Rental management app built with Flutter."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -37,7 +37,10 @@ dependencies:
   provider: ^6.1.6
   shared_preferences: ^2.5.6
   image_picker: ^1.2.4
-  supabase_flutter: ^2.18.5
+  hive_ce: ^2.25.0
+  hive_ce_flutter: ^2.6.2
+  webcrypto: ^0.6.4
+  crypto: ^3.0.8
 
 dev_dependencies:
   flutter_test:

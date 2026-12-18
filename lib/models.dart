@@ -10,6 +10,20 @@ class RentalUser {
   final String name;
   final String email;
   final String phone;
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'email': email,
+    'phone': phone,
+  };
+
+  factory RentalUser.fromJson(Map<String, dynamic> json) => RentalUser(
+    id: json['id'] as String,
+    name: json['name'] as String,
+    email: json['email'] as String,
+    phone: json['phone'] as String,
+  );
 }
 
 class RentalCustomer {
@@ -24,6 +38,20 @@ class RentalCustomer {
   final String name;
   final String email;
   final String phone;
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'email': email,
+    'phone': phone,
+  };
+
+  factory RentalCustomer.fromJson(Map<String, dynamic> json) => RentalCustomer(
+    id: json['id'] as String,
+    name: json['name'] as String,
+    email: json['email'] as String,
+    phone: json['phone'] as String,
+  );
 }
 
 class RentalCar {

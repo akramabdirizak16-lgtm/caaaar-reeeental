@@ -19,7 +19,7 @@ class BookingConflictException implements Exception {
 abstract interface class RentalRepository {
   Future<RentalUser?> restoreSession();
 
-  Future<RentalUser?> signUp({
+  Future<RentalUser> signUp({
     required String name,
     required String email,
     required String phone,
@@ -34,9 +34,10 @@ abstract interface class RentalRepository {
 
   Future<void> signOut();
 
-  Future<void> sendPasswordReset(String email);
-
-  Future<void> updatePassword(String password);
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  });
 
   Future<RentalSnapshot> loadData(String ownerId);
 

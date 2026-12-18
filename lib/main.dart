@@ -1,26 +1,17 @@
 import 'package:flutter/material.dart';
+import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 import 'package:provider/provider.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'app_screens.dart';
 import 'app_state.dart';
-import 'data/supabase_rental_repository.dart';
+import 'data/local_rental_repository.dart';
 import 'models.dart';
-import 'supabase_config.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final sessionStorage = RentalSessionStorage();
-  await Supabase.initialize(
-    url: supabaseUrl,
-    publishableKey: supabasePublishableKey,
-    authOptions: FlutterAuthClientOptions(localStorage: sessionStorage),
-  );
+  await Hive.initFlutter();
   final state = await AppState.create(
-    repository: SupabaseRentalRepository(
-      Supabase.instance.client,
-      sessionStorage,
-    ),
+    repository: await LocalRentalRepository.open(),
   );
   runApp(ChangeNotifierProvider.value(value: state, child: const RentalApp()));
 }
@@ -37,7 +28,7 @@ class RentalApp extends StatelessWidget {
       surface: isDark ? const Color(0xFF161E1C) : const Color(0xFFF7F9F8),
     );
     return MaterialApp(
-      title: 'Northstar Rentals',
+      title: 'BB Car Rental',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
@@ -115,13 +106,9 @@ class AppGate extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isPasswordRecovery = context.select<AppState, bool>(
-      (state) => state.isPasswordRecovery,
-    );
     final user = context.select<AppState, RentalUser?>(
       (state) => state.currentUser,
     );
-    if (isPasswordRecovery) return const PasswordRecoveryScreen();
     return user == null ? const AuthScreen() : const RentalWorkspace();
   }
 }

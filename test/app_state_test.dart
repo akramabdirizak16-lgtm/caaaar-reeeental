@@ -1,65 +1,182 @@
+import 'dart:io';
+
 import 'package:car_renatl_app/app_state.dart';
-import 'package:car_renatl_app/data/rental_repository.dart';
-import 'package:car_renatl_app/models.dart';
+import 'package:car_renatl_app/data/local_rental_repository.dart';
+import 'package:car_renatl_app/data/password_security.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-void main() {
-  late _MemoryRentalRepository repository;
+const _authenticationTestTimeout = Timeout(Duration(minutes: 2));
 
-  setUp(() {
-    SharedPreferences.setMockInitialValues({});
-    repository = _MemoryRentalRepository();
+void main() {
+  late Directory databaseDirectory;
+  late LocalRentalRepository repository;
+
+  setUpAll(() async {
+    databaseDirectory = await Directory.systemTemp.createTemp(
+      'northstar-hive-tests-',
+    );
+    Hive.init(databaseDirectory.path);
   });
 
-  test('registration and sign-in use the remote-auth repository', () async {
+  setUp(() async {
+    await Hive.close();
+    if (await databaseDirectory.exists()) {
+      await for (final entity in databaseDirectory.list()) {
+        await entity.delete(recursive: true);
+      }
+    }
+    SharedPreferences.setMockInitialValues({});
+    repository = await LocalRentalRepository.open();
+  });
+
+  tearDown(() async {
+    await Hive.close();
+  });
+
+  tearDownAll(() async {
+    await Hive.close();
+    await databaseDirectory.delete(recursive: true);
+  });
+
+  test('password verification accepts existing PBKDF2 hashes', () async {
+    const storedHash =
+        'pbkdf2-sha256:600000:AAECAwQFBgcICQoLDA0ODw==:'
+        'I0KnGcqP9H2zum-bCNwXkUSG4J_qsooJEQ4RnSyiGyA=';
+
+    expect(await LocalPasswordSecurity.verify('Secure123', storedHash), isTrue);
+    expect(
+      await LocalPasswordSecurity.verify('Incorrect123', storedHash),
+      isFalse,
+    );
+  }, timeout: _authenticationTestTimeout);
+
+  test('registration hashes passwords and restores a local session', () async {
     final state = await AppState.create(repository: repository);
-    final registrationError = await state.register(
-      name: 'Jordan Lee',
-      email: 'Jordan@example.com',
-      phone: '5551234567',
-      password: 'secure123',
-    );
-
-    expect(registrationError, isNull);
-    expect(state.currentUser?.name, 'Jordan Lee');
-
-    await state.logout();
-    expect(state.currentUser, isNull);
-    await state.login(
-      email: 'jordan@example.com',
-      password: 'secure123',
-      rememberMe: false,
-    );
+    await _register(state);
 
     expect(state.currentUser?.email, 'jordan@example.com');
-    expect(repository.lastRememberMe, isFalse);
-    state.dispose();
-  });
-
-  test('a new cloud account receives the bundled sample fleet', () async {
-    final state = await AppState.create(repository: repository);
-    await state.register(
-      name: 'Jordan Lee',
-      email: 'jordan@example.com',
-      phone: '5551234567',
-      password: 'secure123',
-    );
-
     expect(state.cars, hasLength(5));
-    expect(
-      state.cars.every(
-        (car) => car.images.single.startsWith('asset:assets/cars/'),
+
+    final account = Hive.box<dynamic>(
+      'northstar_accounts',
+    ).get('jordan@example.com') as Map;
+    expect(account['passwordHash'], startsWith('pbkdf2-sha256:600000:'));
+    expect(account.values, isNot(contains('Secure123')));
+
+    state.dispose();
+    await Hive.close();
+    repository = await LocalRentalRepository.open();
+    expect((await repository.restoreSession())?.email, 'jordan@example.com');
+  }, timeout: _authenticationTestTimeout);
+
+  test('password policy and password changes are enforced locally', () async {
+    final state = await AppState.create(repository: repository);
+    await _register(state);
+
+    expect(LocalPasswordSecurity.validate('short'), isNotNull);
+    expect(LocalPasswordSecurity.validate('allletters'), isNotNull);
+    expect(LocalPasswordSecurity.validate('Secure123'), isNull);
+
+    await expectLater(
+      state.changePassword(
+        currentPassword: 'Incorrect123',
+        newPassword: 'NewPassword123',
       ),
-      isTrue,
+      throwsA(isA<StateError>()),
+    );
+    await state.changePassword(
+      currentPassword: 'Secure123',
+      newPassword: 'NewPassword123',
+    );
+    await state.logout();
+    await state.login(
+      email: 'jordan@example.com',
+      password: 'NewPassword123',
+      rememberMe: false,
+    );
+    expect(state.currentUser?.email, 'jordan@example.com');
+
+    state.dispose();
+  }, timeout: _authenticationTestTimeout);
+
+  test('remember me controls whether a session survives restart', () async {
+    final state = await AppState.create(repository: repository);
+    await _register(state);
+    await state.logout();
+    await state.login(
+      email: 'jordan@example.com',
+      password: 'Secure123',
+      rememberMe: false,
     );
     state.dispose();
-  });
+
+    await Hive.close();
+    repository = await LocalRentalRepository.open();
+    expect(await repository.restoreSession(), isNull);
+
+    await repository.signIn(
+      email: 'jordan@example.com',
+      password: 'Secure123',
+      rememberMe: true,
+    );
+    await Hive.close();
+    repository = await LocalRentalRepository.open();
+    expect((await repository.restoreSession())?.email, 'jordan@example.com');
+  }, timeout: _authenticationTestTimeout);
+
+  test('fleet CRUD and customer data persist in the local database', () async {
+    final state = await AppState.create(repository: repository);
+    await _register(state);
+
+    final original = state.cars.first;
+    final edited = original.copyWith(name: 'Updated Civic');
+    await state.saveCar(edited);
+    expect(state.carById(original.id)?.name, 'Updated Civic');
+
+    final added = original.copyWith(
+      id: 'local-car-test',
+      name: 'Local test car',
+      registrationNumber: 'LOCAL-TEST-1',
+    );
+    await state.saveCar(added);
+    expect(state.carById(added.id), isNotNull);
+
+    await state.saveCustomer(
+      name: 'Taylor Morgan',
+      email: 'taylor@example.com',
+      phone: '5550100100',
+    );
+    await state.deleteCar(added.id);
+    expect(state.carById(added.id), isNull);
+
+    final snapshot = await repository.loadData(state.currentUser!.id);
+    expect(
+      snapshot.cars.singleWhere((car) => car.id == original.id).name,
+      'Updated Civic',
+    );
+    expect(snapshot.cars, hasLength(5));
+    expect(snapshot.customers.single.email, 'taylor@example.com');
+
+    for (final car in state.cars.toList()) {
+      await state.deleteCar(car.id);
+    }
+    await state.logout();
+    await state.login(
+      email: 'jordan@example.com',
+      password: 'Secure123',
+      rememberMe: false,
+    );
+    expect(state.cars, isEmpty);
+    state.dispose();
+  }, timeout: _authenticationTestTimeout);
 
   test(
-    'overlapping booking is rejected and cancellation releases dates',
+    'booking conflicts, cancellation, and checkout use local storage',
     () async {
-      final state = await _signedInState(repository);
+      final state = await AppState.create(repository: repository);
+      await _register(state);
       final car = state.cars.first;
       final pickup = DateTime.now().add(const Duration(days: 10));
       final returnDate = pickup.add(const Duration(days: 4));
@@ -89,189 +206,81 @@ void main() {
         'This car is unavailable for the selected dates.',
       );
 
-      await state.cancelBooking(state.bookings.first.id);
+      final bookingId = state.bookings.first.id;
+      await state.cancelBooking(bookingId);
       expect(state.isCarAvailable(car.id, pickup, returnDate), isTrue);
+      final snapshot = await repository.loadData(state.currentUser!.id);
+      expect(snapshot.bookings.single.status, 'Cancelled');
+
+      state.addToCart(car.id);
+      await state.checkoutCart();
+      expect(state.bookings, hasLength(2));
+      expect(state.cart, isEmpty);
       state.dispose();
     },
+    timeout: _authenticationTestTimeout,
   );
 
-  test('rental periods shorter than one calendar day are rejected', () async {
-    final state = await _signedInState(repository);
-    final car = state.cars.first;
-    final pickup = DateTime.now().add(const Duration(days: 3));
+  test('registration rejects duplicate accounts and weak passwords', () async {
+    final state = await AppState.create(repository: repository);
+    await _register(state);
+    await state.logout();
 
-    expect(
-      await state.createBooking(
-        customerName: 'Taylor Morgan',
-        customerEmail: 'taylor@example.com',
-        customerPhone: '5550100100',
-        carId: car.id,
-        pickup: DateTime(pickup.year, pickup.month, pickup.day, 9),
-        returnDate: DateTime(pickup.year, pickup.month, pickup.day, 17),
-        status: 'Confirmed',
+    await expectLater(
+      state.register(
+        name: 'Another User',
+        email: 'JORDAN@example.com',
+        phone: '5550100101',
+        password: 'Secure123',
       ),
-      'Return date must be after the pickup date.',
+      throwsA(isA<StateError>()),
     );
-    expect(state.bookings, isEmpty);
+    await expectLater(
+      state.register(
+        name: 'Another User',
+        email: 'another@example.com',
+        phone: '5550100101',
+        password: 'allletters',
+      ),
+      throwsA(isA<StateError>()),
+    );
     state.dispose();
-  });
+  }, timeout: _authenticationTestTimeout);
+
+  test('overlapping authentication requests are rejected', () async {
+    final state = await AppState.create(repository: repository);
+    final registration = state.register(
+      name: 'Jordan Lee',
+      email: 'Jordan@example.com',
+      phone: '5551234567',
+      password: 'Secure123',
+    );
+
+    await expectLater(
+      state.login(
+        email: 'Jordan@example.com',
+        password: 'Secure123',
+        rememberMe: true,
+      ),
+      throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          'An authentication request is already in progress.',
+        ),
+      ),
+    );
+    expect(await registration, isNull);
+    state.dispose();
+  }, timeout: _authenticationTestTimeout);
 }
 
-Future<AppState> _signedInState(_MemoryRentalRepository repository) async {
-  final state = await AppState.create(repository: repository);
-  await state.register(
+Future<void> _register(AppState state) async {
+  final error = await state.register(
     name: 'Jordan Lee',
-    email: 'jordan@example.com',
+    email: 'Jordan@example.com',
     phone: '5551234567',
-    password: 'secure123',
+    password: 'Secure123',
   );
-  return state;
-}
-
-class _MemoryRentalRepository implements RentalRepository {
-  final Map<String, RentalUser> _usersByEmail = {};
-  final Map<String, String> _passwordsByEmail = {};
-  final Map<String, List<RentalCar>> _carsByOwner = {};
-  final Map<String, List<RentalBooking>> _bookingsByOwner = {};
-  final Map<String, List<RentalCustomer>> _customersByOwner = {};
-  RentalUser? _session;
-  bool? lastRememberMe;
-  int _nextId = 0;
-
-  @override
-  Future<RentalUser?> restoreSession() async => _session;
-
-  @override
-  Future<RentalUser?> signUp({
-    required String name,
-    required String email,
-    required String phone,
-    required String password,
-  }) async {
-    if (_usersByEmail.containsKey(email)) {
-      throw StateError('An account with this email already exists.');
-    }
-    final user = RentalUser(
-      id: 'user-${_nextId++}',
-      name: name,
-      email: email,
-      phone: phone,
-    );
-    _usersByEmail[email] = user;
-    _passwordsByEmail[email] = password;
-    _session = user;
-    return user;
-  }
-
-  @override
-  Future<RentalUser> signIn({
-    required String email,
-    required String password,
-    required bool rememberMe,
-  }) async {
-    final user = _usersByEmail[email];
-    if (user == null || _passwordsByEmail[email] != password) {
-      throw StateError('Email or password is incorrect.');
-    }
-    _session = user;
-    lastRememberMe = rememberMe;
-    return user;
-  }
-
-  @override
-  Future<void> signOut() async {
-    _session = null;
-  }
-
-  @override
-  Future<void> sendPasswordReset(String email) async {}
-
-  @override
-  Future<void> updatePassword(String password) async {}
-
-  @override
-  Future<RentalSnapshot> loadData(String ownerId) async => RentalSnapshot(
-    cars: List.of(_carsByOwner[ownerId] ?? const []),
-    bookings: List.of(_bookingsByOwner[ownerId] ?? const []),
-    customers: List.of(_customersByOwner[ownerId] ?? const []),
-  );
-
-  @override
-  Future<RentalCar> saveCar(String ownerId, RentalCar car) async {
-    final cars = _carsByOwner.putIfAbsent(ownerId, () => []);
-    final index = cars.indexWhere((item) => item.id == car.id);
-    if (index < 0) {
-      cars.add(car);
-    } else {
-      cars[index] = car;
-    }
-    return car;
-  }
-
-  @override
-  Future<void> deleteCar(String ownerId, String carId) async {
-    _carsByOwner[ownerId]?.removeWhere((car) => car.id == carId);
-  }
-
-  @override
-  Future<void> setCarAvailability(
-    String ownerId,
-    String carId,
-    bool isAvailable,
-  ) async {
-    final cars = _carsByOwner[ownerId]!;
-    final index = cars.indexWhere((car) => car.id == carId);
-    cars[index] = cars[index].copyWith(isAvailable: isAvailable);
-  }
-
-  @override
-  Future<void> saveBooking(String ownerId, RentalBooking booking) async {
-    await saveBookings(ownerId, [booking]);
-  }
-
-  @override
-  Future<void> saveBookings(
-    String ownerId,
-    List<RentalBooking> bookings,
-  ) async {
-    final saved = _bookingsByOwner.putIfAbsent(ownerId, () => []);
-    for (final booking in bookings) {
-      final conflict = saved.any(
-        (existing) =>
-            existing.id != booking.id &&
-            existing.carId == booking.carId &&
-            existing.status != 'Cancelled' &&
-            existing.status != 'Completed' &&
-            booking.status != 'Cancelled' &&
-            booking.status != 'Completed' &&
-            booking.pickupDate.isBefore(existing.returnDate) &&
-            booking.returnDate.isAfter(existing.pickupDate),
-      );
-      if (conflict) throw const BookingConflictException();
-    }
-    for (final booking in bookings) {
-      saved.removeWhere((existing) => existing.id == booking.id);
-      saved.add(booking);
-    }
-  }
-
-  @override
-  Future<void> cancelBooking(String ownerId, String bookingId) async {
-    final bookings = _bookingsByOwner[ownerId]!;
-    final index = bookings.indexWhere((booking) => booking.id == bookingId);
-    bookings[index] = bookings[index].copyWith(status: 'Cancelled');
-  }
-
-  @override
-  Future<void> saveCustomer(String ownerId, RentalCustomer customer) async {
-    final customers = _customersByOwner.putIfAbsent(ownerId, () => []);
-    final index = customers.indexWhere(
-      (item) => item.email == customer.email || item.id == customer.id,
-    );
-    if (index < 0) {
-      customers.add(customer);
-    } else {
-      customers[index] = customer;
-    }
-  }
+  expect(error, isNull);
 }

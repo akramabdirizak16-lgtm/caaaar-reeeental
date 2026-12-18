@@ -20,7 +20,7 @@ class AppState extends ChangeNotifier {
   List<RentalBooking> _bookings = [];
   RentalUser? currentUser;
   bool isDarkMode = false;
-  bool isPasswordRecovery = false;
+  bool _authenticationInProgress = false;
 
   List<RentalCustomer> get customers => List.unmodifiable(_customers);
   List<RentalCar> get cars => List.unmodifiable(_cars);
@@ -32,20 +32,27 @@ class AppState extends ChangeNotifier {
     final preferences = await SharedPreferences.getInstance();
     final state = AppState._(repository: repository, preferences: preferences);
     state.isDarkMode = preferences.getBool('darkMode') ?? false;
-    state.isPasswordRecovery =
-        Uri.base.queryParameters['recovery'] == '1' ||
-        Uri.base.fragment.contains('type=recovery');
     final user = await repository.restoreSession();
     if (user != null) await state._activateUser(user);
     return state;
   }
 
-  Future<void> _activateUser(RentalUser user) async {
-    var snapshot = await _repository.loadData(user.id);
-    if (snapshot.cars.isEmpty) {
-      for (final car in _sampleCars()) {
-        await _repository.saveCar(user.id, car);
-      }
+  Future<void> _activateUser(
+    RentalUser user, {
+    bool seedSampleCars = false,
+  }) async {
+    late final RentalSnapshot snapshot;
+    if (seedSampleCars) {
+      final cars = await Future.wait(
+        _sampleCars().map((car) => _repository.saveCar(user.id, car)),
+      );
+      cars.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      snapshot = RentalSnapshot(
+        cars: cars,
+        bookings: const [],
+        customers: const [],
+      );
+    } else {
       snapshot = await _repository.loadData(user.id);
     }
     currentUser = user;
@@ -65,19 +72,25 @@ class AppState extends ChangeNotifier {
     required String phone,
     required String password,
   }) async {
-    final normalizedEmail = email.trim().toLowerCase();
-    final user = await _repository.signUp(
-      name: name.trim(),
-      email: normalizedEmail,
-      phone: phone.trim(),
-      password: password,
-    );
-    if (user != null) {
-      await _activateUser(user);
+    if (_authenticationInProgress) {
+      throw StateError('An authentication request is already in progress.');
+    }
+    _authenticationInProgress = true;
+    try {
+      final normalizedEmail = email.trim().toLowerCase();
+      final user = await _repository.signUp(
+        name: name.trim(),
+        email: normalizedEmail,
+        phone: phone.trim(),
+        password: password,
+      );
+      await _activateUser(user, seedSampleCars: true);
       _log('New account created');
       notifyListeners();
+      return null;
+    } finally {
+      _authenticationInProgress = false;
     }
-    return null;
   }
 
   Future<bool> login({
@@ -85,26 +98,33 @@ class AppState extends ChangeNotifier {
     required String password,
     required bool rememberMe,
   }) async {
-    final user = await _repository.signIn(
-      email: email.trim().toLowerCase(),
-      password: password,
-      rememberMe: rememberMe,
+    if (_authenticationInProgress) {
+      throw StateError('An authentication request is already in progress.');
+    }
+    _authenticationInProgress = true;
+    try {
+      final user = await _repository.signIn(
+        email: email.trim().toLowerCase(),
+        password: password,
+        rememberMe: rememberMe,
+      );
+      await _activateUser(user);
+      _log('Signed in');
+      notifyListeners();
+      return true;
+    } finally {
+      _authenticationInProgress = false;
+    }
+  }
+
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    await _repository.changePassword(
+      currentPassword: currentPassword,
+      newPassword: newPassword,
     );
-    await _activateUser(user);
-    _log('Signed in');
-    notifyListeners();
-    return true;
-  }
-
-  Future<String?> resetPassword({required String email}) async {
-    await _repository.sendPasswordReset(email.trim().toLowerCase());
-    return null;
-  }
-
-  Future<void> updatePassword(String password) async {
-    await _repository.updatePassword(password);
-    isPasswordRecovery = false;
-    notifyListeners();
   }
 
   Future<void> logout() async {
@@ -422,7 +442,7 @@ class AppState extends ChangeNotifier {
   }
 
   String _newId(String prefix) =>
-      '$prefix-${DateTime.now().microsecondsSinceEpoch}-${Random().nextInt(9999)}';
+      '$prefix-${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(0xFFFFFFFF)}';
 
   static DateTime _dateOnly(DateTime date) =>
       DateTime(date.year, date.month, date.day);
